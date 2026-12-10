@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "planwake"
+version = "0.1.0"
+description = "Compare PostgreSQL query results, plans and timings on lab fixtures"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{name = "Sidharth Bajoji"}]
+dependencies = ["jinja2>=3.1,<4", "pglast>=8,<9", "psycopg[binary]>=3.3,<4"]
+
+[project.scripts]
+planwake = "planwake.cli:main"
+
+[dependency-groups]
+dev = ["hatchling>=1.27,<2", "pytest>=8,<10", "ruff>=0.11,<1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/planwake"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["postgres: requires the disposable PostgreSQL 18.7 test cluster"]

@@ -1,0 +1,94 @@
+version = 1
+name = "Campus equipment checkout"
+seed = 314
+
+[[cases]]
+name = "target-loans"
+description = "Check loans for one checkout account against the same fixture."
+baseline_variant = "standard"
+candidate_variant = "standard"
+baseline_sql = "sql/target-loans.sql"
+candidate_sql = "sql/target-loans.sql"
+params = [17]
+
+[[cases]]
+name = "duplicate-return"
+description = "An event join repeats the same loan when there are two return events."
+baseline_variant = "standard"
+candidate_variant = "standard"
+baseline_sql = "sql/returned-once.sql"
+candidate_sql = "sql/returned-join.sql"
+params = [17]
+negative = true
+
+[[cases]]
+name = "index-removal"
+description = "Remove the account index and leave query text and result rows unchanged."
+baseline_variant = "standard"
+candidate_variant = "unindexed"
+baseline_sql = "sql/target-loans.sql"
+candidate_sql = "sql/target-loans.sql"
+params = [17]
+
+[[cases]]
+name = "category-counts"
+description = "Count selected loans by equipment category."
+baseline_variant = "standard"
+candidate_variant = "standard"
+baseline_sql = "sql/category-counts.sql"
+candidate_sql = "sql/category-counts.sql"
+params = [17]
+
+[[cases]]
+name = "deposits"
+description = "Check nullable deposits, dates and time zone aware timestamps."
+baseline_variant = "standard"
+candidate_variant = "standard"
+baseline_sql = "sql/deposits.sql"
+candidate_sql = "sql/deposits.sql"
+params = [17]
+
+[[cases]]
+name = "skew-outside-cohort"
+description = "Shift other accounts toward one group while preserving the selected account."
+baseline_variant = "standard"
+candidate_variant = "skewed"
+baseline_sql = "sql/target-loans.sql"
+candidate_sql = "sql/target-loans.sql"
+params = [17]
+
+[[cases]]
+name = "loan-state"
+description = "Filter one account by a bound boolean value."
+baseline_variant = "standard"
+candidate_variant = "standard"
+baseline_sql = "sql/loan-state.sql"
+candidate_sql = "sql/loan-state.sql"
+params = [17, false]
+
+[[cases]]
+name = "repeated-equipment"
+description = "Join the same loan relation twice using distinct aliases."
+baseline_variant = "standard"
+candidate_variant = "standard"
+baseline_sql = "sql/repeated-equipment.sql"
+candidate_sql = "sql/repeated-equipment.sql"
+params = [17]
+
+[[cases]]
+name = "returns-by-type"
+description = "Compare grouped counts over a selective join."
+baseline_variant = "standard"
+candidate_variant = "standard"
+baseline_sql = "sql/returns-by-type.sql"
+candidate_sql = "sql/returns-by-type.sql"
+params = [17]
+
+[[cases]]
+name = "date-window"
+description = "Select one account within an inclusive start and exclusive end date."
+baseline_variant = "standard"
+candidate_variant = "standard"
+baseline_sql = "sql/date-window.sql"
+candidate_sql = "sql/date-window.sql"
+params = [17, "2024-10-01", "2024-12-01"]

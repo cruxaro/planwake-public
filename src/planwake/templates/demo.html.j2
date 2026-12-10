@@ -1,0 +1,22 @@
+{% extends "base.html.j2" %}
+{% block title %}Campus checkout demo | Planwake{% endblock %}
+{% block content %}
+<header class="intro">
+  <h1>Campus checkout demo</h1>
+  <p>Compare an unchanged query, a removed index and a join that returns extra copies of rows.</p>
+</header>
+<ul class="demo-list" aria-label="Demo reports">
+  {% for row in rows %}
+  <li class="panel demo-item">
+    <h2><a href="{{ row.case }}/report.html">{{ row.case | replace("-", " ") | capitalize }}</a></h2>
+    <p>{{ row.description }}</p>
+    {% if row.error %}<p class="issue">{{ row.error }}</p>{% endif %}
+    <dl class="outcomes">
+      <div><dt>Results</dt><dd class="{{ 'pass' if row.correctness == 'Results match' else 'issue' }}">{{ row.correctness }}</dd></div>
+      <div><dt>Timing</dt><dd{% if row.timing == 'Regression detected' %} class="issue"{% endif %}>{{ row.timing }}</dd></div>
+      <div><dt>Execution plan</dt><dd{% if row.plan == 'Plan changed' %} class="accent"{% endif %}>{{ row.plan }}</dd></div>
+    </dl>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

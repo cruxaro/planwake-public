@@ -1,0 +1,189 @@
+{% extends "base.html.j2" %}
+{% block title %}{{ report.case.name | replace("-", " ") | capitalize }} | Planwake{% endblock %}
+{% macro ms(value) -%}
+{% if value is not none %}{{ "%.3f" | format(value) }} ms{% else %}Unavailable{% endif %}
+{%- endmacro %}
+{% macro plan(title, side, other, nodes, matches, unmatched) %}
+<section class="plan-column" aria-labelledby="{{ side }}-title">
+  <h3 id="{{ side }}-title">{{ title }}</h3>
+  <ol class="plan">
+  {% for node in nodes %}
+    {% set match = matches.get(node.id) %}
+    <li id="{{ side }}-{{ node.id }}" class="node{% if not match or match.changes %} changed{% endif %}"
+        style="--depth: {{ node.depth }}">
+      <p class="operator">
+        <strong>{{ node.operator }}</strong>
+        {% if node.shape.get("Alias") %}<code>{{ node.shape["Alias"] }}</code>{% endif %}
+        {% if node.shape.get("Index Name") %}<code>{{ node.shape["Index Name"] }}</code>{% endif %}
+      </p>
+      <dl class="node-metrics">
+        <div><dt>Estimated rows</dt><dd>{{ node.estimated_rows if node.estimated_rows is not none else "?" }}</dd></div>
+        <div><dt>Actual per loop</dt><dd>{{ node.actual_rows_per_loop if node.actual_rows_per_loop is not none else "?" }}</dd></div>
+        <div><dt>Loops</dt><dd>{{ node.loops if node.loops is not none else "?" }}</dd></div>
+      </dl>
+      {% if match %}
+      <p class="correspondence"><a href="#{{ other }}-{{ match[other] }}">{{ other | capitalize }} node {{ match[other] }}</a>
+        {% if match.changes %}<span>{{ match.changes | join(", ") }} changed</span>{% endif %}</p>
+      {% else %}
+      <p class="correspondence">{{ unmatched[node.id] | capitalize }} node</p>
+      {% endif %}
+      {% if node.inclusive_buffers %}
+      <details class="buffers"><summary>Inclusive buffers</summary>
+        <dl class="facts">
+        {% for key, value in node.inclusive_buffers.items() %}
+          <dt>{{ key }}</dt><dd class="metric">{{ value }}</dd>
+        {% endfor %}
+        </dl>
+      </details>
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ol>
+</section>
+{% endmacro %}
+{% block content %}
+<header class="intro">
+  <p class="context-label">{{ report.workload }}</p>
+  <h1>{{ report.case.name | replace("-", " ") | capitalize }}</h1>
+  <p>{{ report.case.description }}</p>
+</header>
+
+<dl class="outcomes" aria-label="Comparison outcome">
+  <div><dt>Results</dt><dd{% if report.correctness %} class="{{ 'pass' if report.correctness.status == 'equal' else 'issue' }}"{% endif %}>
+    {{ labels[report.correctness.status] if report.correctness else "Unavailable" }}</dd></div>
+  <div><dt>Timing</dt><dd{% if report.timing and report.timing.status == 'regression' %} class="issue"{% endif %}>
+    {{ labels[report.timing.status] if report.timing else "Unavailable" }}</dd></div>
+  <div><dt>Execution plan</dt><dd{% if report.plans and report.plans.changed %} class="accent"{% endif %}>
+    {% if report.plans %}{{ "Plan changed" if report.plans.changed else "Same plan shape" }}{% else %}Unavailable{% endif %}</dd></div>
+</dl>
+{% if report.error %}
+<p class="run-error"><strong>{{ labels[report.error_status] }}</strong> {{ report.error }}</p>
+{% endif %}
+
+{% if report.correctness or report.timing %}
+<div class="summary-grid">
+  {% if report.correctness %}
+  <section class="panel" aria-labelledby="results-title">
+    <h2 id="results-title">Result rows</h2>
+    <dl class="values">
+      <div><dt>Baseline</dt><dd>{{ report.correctness.baseline_rows }}</dd></div>
+      <div><dt>Candidate</dt><dd>{{ report.correctness.candidate_rows }}</dd></div>
+    </dl>
+    {% if report.correctness.status == "equal" %}
+    <p class="panel-note">Columns, row values and duplicate counts match.</p>
+    {% elif report.correctness.status == "row-mismatch" %}
+    <p class="panel-note">{{ report.correctness.different_rows }} distinct row values have different counts.</p>
+    {% else %}
+    <p class="panel-note">Projected column names or types differ.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% if report.timing %}
+  <section class="panel" aria-labelledby="timing-title">
+    <h2 id="timing-title">Median query time</h2>
+    <dl class="values">
+      <div><dt>Baseline</dt><dd>{{ ms(report.timing.baseline_median_ms) }}</dd></div>
+      <div><dt>Candidate</dt><dd>{{ ms(report.timing.candidate_median_ms) }}</dd></div>
+    </dl>
+    <dl class="timing-note">
+      <div><dt>Paired median change</dt><dd class="metric">{{ ms(report.timing.paired_median_delta_ms) }}{% if report.timing.paired_median_ratio is not none %}
+        <span class="ratio">({{ "%.2f" | format(report.timing.paired_median_ratio) }}×)</span>{% endif %}</dd></div>
+      <div><dt>Slower pairs</dt><dd class="metric">{{ report.timing.slower_pairs }} / {{ report.timing.complete_pairs }}</dd></div>
+    </dl>
+  </section>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if report.correctness and report.correctness.status == "schema-mismatch" %}
+<section class="section" aria-labelledby="columns-title">
+  <h2 id="columns-title">Projected columns</h2>
+  <div class="split">
+    {% for title, columns in [("Baseline", report.correctness.baseline_columns), ("Candidate", report.correctness.candidate_columns)] %}
+    <div><h3>{{ title }}</h3><ol>
+      {% for col in columns %}<li><code>{{ col.name }}</code> {{ col.type_name }}</li>{% endfor %}
+    </ol></div>
+    {% endfor %}
+  </div>
+</section>
+{% elif report.correctness and report.correctness.differences %}
+<section class="section" aria-labelledby="differences-title">
+  <h2 id="differences-title">Changed row counts</h2>
+  {% if report.correctness.different_rows > report.correctness.differences | length %}
+    <p class="muted">Showing {{ report.correctness.differences | length }} of {{ report.correctness.different_rows }} changed rows.</p>
+  {% endif %}
+  <table class="data">
+    <thead><tr><th scope="col">Row value</th><th scope="col" class="number">Baseline count</th><th scope="col" class="number">Candidate count</th></tr></thead>
+    <tbody>
+    {% for difference in report.correctness.differences %}
+      <tr><td><code>{{ difference.row | tojson }}</code></td>
+        <td class="metric number">{{ difference.baseline_count }}</td>
+        <td class="metric number">{{ difference.candidate_count }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if report.plans %}
+<section class="section" aria-labelledby="plans-title">
+  <h2 id="plans-title">Execution plans</h2>
+  <div class="split plans">
+    {{ plan("Baseline", "baseline", "candidate", report.plans.baseline_nodes,
+       matches_a, report.plans.baseline_unmatched) }}
+    {{ plan("Candidate", "candidate", "baseline", report.plans.candidate_nodes,
+       matches_b, report.plans.candidate_unmatched) }}
+  </div>
+</section>
+{% endif %}
+
+<section class="section" aria-labelledby="evidence-title">
+  <div class="section-heading"><h2 id="evidence-title">Run evidence</h2><a href="comparison.json">Download JSON</a></div>
+  <div class="disclosures">
+    {% if report.samples %}
+    <details>
+      <summary>Raw timing samples</summary>
+      <div class="disclosure-body">
+        <p class="muted">Samples appear in execution order. Durations include client row consumption. Plan diagnostics ran separately.</p>
+        <table class="data">
+          <thead><tr><th scope="col">Pair</th><th scope="col">Side</th><th scope="col" class="number">Elapsed (ns)</th></tr></thead>
+          <tbody>
+          {% for sample in report.samples %}
+            <tr><td class="metric">{{ sample.pair }}</td><td>{{ sample.side | capitalize }}</td><td class="metric number">{{ sample.elapsed_ns }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% endif %}
+    <details>
+      <summary>SQL and parameters</summary>
+      <div class="disclosure-body">
+        <div class="split">
+          <div><h3>Baseline SQL</h3><pre>{{ report.case.baseline_sql }}</pre></div>
+          <div><h3>Candidate SQL</h3><pre>{{ report.case.candidate_sql }}</pre></div>
+        </div>
+        <h3>Bound parameters</h3><pre>{{ report.case.params | tojson }}</pre>
+      </div>
+    </details>
+    <details>
+      <summary>Run details</summary>
+      <dl class="facts disclosure-body">
+        <dt>Case ID</dt><dd><code>{{ report.case.name }}</code></dd>
+        <dt>Server</dt><dd>{{ report.provenance.server or "Unavailable" }}</dd>
+        <dt>Machine</dt><dd>{{ report.provenance.machine }}</dd>
+        <dt>Baseline fixture</dt><dd><code>{{ report.provenance.fixtures.baseline }}</code></dd>
+        <dt>Candidate fixture</dt><dd><code>{{ report.provenance.fixtures.candidate }}</code></dd>
+        <dt>Timing regime</dt><dd>{{ report.provenance.measurement_regime }},
+          <span class="metric">{{ report.policy.warmups }}</span> warmups per side,
+          <span class="metric">{{ report.policy.pairs }}</span> planned pairs</dd>
+        <dt>Timing thresholds</dt><dd><span class="metric">{{ report.policy.ratio }}×</span> and
+          <span class="metric">{{ report.policy.delta_ms }} ms</span> paired median increase,
+          <span class="metric">{{ "%.0f" | format(100 * report.policy.slower_fraction) }}%</span> slower pairs</dd>
+        <dt>Timing gate</dt><dd>{{ "Enforced" if report.policy.enforce_performance else "Off" }}</dd>
+        <dt>Comparison exit code</dt><dd class="metric">{{ report.exit_code }}</dd>
+      </dl>
+    </details>
+  </div>
+</section>
+{% endblock %}
