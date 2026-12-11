@@ -31,6 +31,7 @@ runs:
         PW_OUT: ${{ inputs.output }}
       run: |
         set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/scripts/check-action-paths.py"
         cd "$GITHUB_ACTION_PATH"
         uv run --isolated --locked --no-dev --python 3.13.18 planwake gate \
           --snapshot "$GITHUB_WORKSPACE/$PW_SNAPSHOT" --store "$GITHUB_WORKSPACE/$PW_STORE" \

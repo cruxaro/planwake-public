@@ -154,3 +154,39 @@ approve(Path(sys.argv[1]),read_json(Path(sys.argv[2]),100000),sys.argv[3],'next'
     assert result.returncode == -9
     assert history(store)[-1]["id"] == pin
     assert approve(store, read_json(snap, 100000), pin, "retry") != pin
+
+
+@pytest.mark.parametrize("kind", ["ModifyTable", "LockRows"])
+def test_incompatible_plan_families_refused_in_capture_and_store(tmp_path, kind):
+    with pytest.raises(PlanwakeError, match="operator"):
+        fixture(tmp_path, kind)
+    snap = fixture(tmp_path)
+    snap["nodes"][0]["operator"] = kind
+    with pytest.raises(PlanwakeError, match="operator"):
+        approve(tmp_path / "store", snap, "none", "initial")
+
+
+def test_action_paths_stay_in_workspace(tmp_path):
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    (ws / "a").write_text("input")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ws / "external").symlink_to(outside, target_is_directory=True)
+    script = Path(__file__).resolve().parents[1] / "scripts/check-action-paths.py"
+    env = os.environ | {
+        "GITHUB_WORKSPACE": str(ws),
+        "PW_SNAPSHOT": "a",
+        "PW_STORE": "a",
+        "PW_OUT": "out.json",
+    }
+    for path, expected in [
+        ("out.json", 0),
+        ("external/out", 2),
+        ("../outside/out", 2),
+        (str(outside / "out"), 2),
+    ]:
+        result = subprocess.run(
+            [sys.executable, str(script)], env=env | {"PW_OUT": path}, check=False
+        )
+        assert result.returncode == expected

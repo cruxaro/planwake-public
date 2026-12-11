@@ -24,7 +24,7 @@ ENCODED_ID = re.compile(r"sha256:[a-f0-9]{64}")
 PATH = re.compile(r"root(?:\.[1-9][0-9]{0,2})*")
 OPERATORS = frozenset(
     """
-Result|ProjectSet|ModifyTable|Append|Merge Append|Recursive Union|BitmapAnd|BitmapOr|
+Result|ProjectSet|Append|Merge Append|Recursive Union|BitmapAnd|BitmapOr|
 Seq Scan|Sample Scan|Index Scan|Index Only Scan|Bitmap Index Scan|Bitmap Heap Scan|
 Tid Scan|Tid Range Scan|Subquery Scan|Function Scan|Table Function Scan|Values Scan|
 CTE Scan|Named Tuplestore Scan|WorkTable Scan|Foreign Scan|Custom Scan|Nested Loop|
