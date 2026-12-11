@@ -8,6 +8,8 @@ import psycopg
 from planwake.errors import PlanwakeError
 
 MAX_ROWS = 10_000
+MAX_COLUMNS = 128
+MAX_CELLS = 160_000
 MAX_VALUE_BYTES = 8 * 1024 * 1024
 MAX_DIFFERENCES = 12
 BOOL = 16
@@ -105,6 +107,8 @@ def canonical_value(oid: int, value: object) -> tuple[str, str]:
 def columns_for(cursor: psycopg.RawServerCursor) -> tuple[Column, ...]:
     if cursor.description is None:
         raise PlanwakeError("query did not return a result schema")
+    if len(cursor.description) > MAX_COLUMNS:
+        raise PlanwakeError("query exceeded the result column limit")
     columns = []
     for column in cursor.description:
         if column.type_code not in TYPE_NAMES:
@@ -125,6 +129,8 @@ def read_result(connection: psycopg.Connection, statement: str, params: tuple) -
             total += len(batch)
             if total > MAX_ROWS:
                 raise PlanwakeError(f"query exceeded the {MAX_ROWS} row comparison limit")
+            if total * len(columns) > MAX_CELLS:
+                raise PlanwakeError("query exceeded the result cell limit")
             for raw in batch:
                 row = tuple(
                     canonical_value(column.oid, value)

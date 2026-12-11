@@ -62,3 +62,18 @@ def test_oracle_bounds_and_rejects_unsupported_types(
             read_result(connection, "SELECT id FROM loans", ())
         with pytest.raises(PlanwakeError, match="unsupported PostgreSQL result type"):
             read_result(connection, "SELECT 1::double precision AS x", ())
+
+
+@pytest.mark.postgres
+def test_wide_null_projections_are_bounded(campus: Workload, lab_config: LabConfig) -> None:
+    setup_case(lab_config, campus.seed, campus.case("target-loans"))
+    with query_session(lab_config, FIXTURE_A, campus.seed, "standard") as connection:
+        nulls = ["NULL::text"] * 129
+        with pytest.raises(PlanwakeError, match="column limit"):
+            read_result(connection, "SELECT " + ", ".join(nulls), ())
+        with pytest.raises(PlanwakeError, match="cell limit"):
+            read_result(
+                connection,
+                "SELECT " + ", ".join(nulls[:100]) + " FROM generate_series(1, 1601)",
+                (),
+            )

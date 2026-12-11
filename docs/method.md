@@ -49,3 +49,5 @@ nodes unmatched.
 
 The initial idea came from [Duck Duck Goose](https://devpost.com/software/duck-duck-goose-jelxr9).
 Related work on plan comparison includes [pgplan](https://github.com/JacobArthurs/pgplan).
+
+The result oracle also limits each side to 128 projected columns and 160,000 cells, including NULL cells. The timed statement runs the same reviewed query in the same repeatable-read snapshot after it passed that oracle. It checks cardinality again and includes transfer in the sample. A non-deterministic projection remains outside the supported workload.
