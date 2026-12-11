@@ -1,4 +1,7 @@
+import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -7,9 +10,92 @@ from planwake.benchmark import BenchmarkOptions, Sample
 from planwake.cli import main
 from planwake.experiment import Comparison
 from planwake.lab import LabConfig, setup_case
+from planwake.plans import align, normalize_plan
 from planwake.report import write_report
 from planwake.results import ResultCheck
 from planwake.workload import Workload
+
+
+class ReportLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self.ids = set()
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if "id" in attributes:
+            self.ids.add(attributes["id"])
+        if tag == "a":
+            self.links.append(attributes["href"])
+
+
+def evidence_for(html: str, directory: Path) -> dict:
+    links = ReportLinks()
+    links.feed(html)
+    assert all(href[1:] in links.ids for href in links.links if href.startswith("#"))
+    [href] = [link for link in links.links if link.startswith("evidence/")]
+    body = (directory / href).read_bytes()
+    digest = hashlib.sha256(body).hexdigest()
+    assert href == f"evidence/{digest}.json" and digest in html
+    return json.loads(body)
+
+
+def test_lab_evidence_survives_replaced_and_concurrent_reports(campus, tmp_path):
+    def publish(name):
+        run = Comparison(campus, campus.case("target-loans"), BenchmarkOptions(), name)
+        write_report(run, tmp_path, enforce_performance=False)
+
+    publish("original")
+    old_html = (tmp_path / "report.html").read_text()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(publish, ["second", "third", "fourth"]))
+    assert evidence_for(old_html, tmp_path)["provenance"]["machine"] == "original"
+    current = evidence_for((tmp_path / "report.html").read_text(), tmp_path)
+    assert current["provenance"]["machine"] in {"second", "third", "fourth"}
+    assert json.loads((tmp_path / "comparison.json").read_text())["version"] == 1
+
+
+def test_estimate_review_distinguishes_rounded_zero_and_unused_nodes(campus, tmp_path):
+    root = normalize_plan(
+        [
+            {
+                "Plan": {
+                    "Node Type": "Nested Loop",
+                    "Plan Rows": 2,
+                    "Actual Rows": 2,
+                    "Actual Loops": 1,
+                    "Temp Written Blocks": 12,
+                    "Plans": [
+                        {
+                            "Node Type": "Index Scan",
+                            "Plan Rows": 20,
+                            "Actual Rows": 0,
+                            "Actual Loops": 8,
+                            "Temp Written Blocks": 12,
+                        },
+                        {
+                            "Node Type": "Materialize",
+                            "Plan Rows": 1000,
+                            "Actual Rows": 0,
+                            "Actual Loops": 0,
+                        },
+                        {"Node Type": "Result", "Plan Rows": 5},
+                    ],
+                }
+            }
+        ]
+    )
+    run = Comparison(campus, campus.case("target-loans"), BenchmarkOptions(), "synthetic")
+    run.plans = align(root, root)
+    write_report(run, tmp_path, enforce_performance=False)
+    html = (tmp_path / "report.html").read_text()
+    assert "High estimate · 20 estimated, 0 observed per loop · 8 loops" in html
+    assert "Unexecuted" in html
+    assert "Read unavailable · Written 12" in html
+    assert "High estimate · 1000" not in html and "High estimate · 5" not in html
+    evidence = evidence_for(html, tmp_path)
+    assert evidence["plans"]["baseline_nodes"][2]["loops"] == 0
 
 
 def test_static_render_is_stable_and_escapes_labels(campus: Workload, tmp_path: Path) -> None:

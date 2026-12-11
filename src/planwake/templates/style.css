@@ -14,6 +14,14 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
+.skip { position: absolute; top: .4rem; left: .4rem; transform: translateY(-170%); background: var(--surface); padding: .4rem .7rem; }
+.skip:focus { transform: translateY(0); }
+.section-nav { display: flex; flex-wrap: wrap; gap: .5rem 1.2rem; margin-block: 0 .9rem; font-size: .9rem; }
+.review-list { padding: 0; margin: .7rem 0; list-style: none; }
+.review-list li + li { margin-top: .65rem; }
+.review-list p, .reading-note, .evidence-digest { font-size: .875rem; color: var(--muted); }
+.reading-note { margin-top: .65rem; }
+.evidence-digest { margin-bottom: 1rem; }
 .page { width: min(70rem, 100% - 4rem); margin-inline: auto; }
 main { padding-bottom: 4.5rem; }
 .masthead { border-bottom: 1px solid var(--line); }

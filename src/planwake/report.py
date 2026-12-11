@@ -1,6 +1,8 @@
+import hashlib
 import json
 import os
 from dataclasses import asdict
+from decimal import Decimal
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -71,12 +73,34 @@ def report_data(run: Comparison, *, enforce_performance: bool) -> dict:
     }
 
 
+def estimate_review(nodes: list[dict]) -> list[dict]:
+    """Largest observed cardinality differences, in rows per execution."""
+    ranked = []
+    for node in nodes:
+        if not node["loops"] or node["actual_rows_per_loop"] is None:
+            continue
+        estimate = node["estimated_rows"]
+        if estimate is None:
+            continue
+        actual = node["actual_rows_per_loop"]
+        gap = Decimal(str(actual)) - Decimal(str(estimate))
+        if gap:
+            ranked.append((abs(gap), {**node, "direction": "Low" if gap > 0 else "High"}))
+    ranked.sort(key=lambda entry: entry[0], reverse=True)
+    return [item for _, item in ranked[:3]]
+
+
 def atomic_text(path: Path, content: str) -> None:
     pending = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=".planwake-", delete=False
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=".planwake-",
+            delete=False,
         ) as stream:
             pending = Path(stream.name)
             stream.write(content)
@@ -92,20 +116,28 @@ def atomic_text(path: Path, content: str) -> None:
 
 def write_report(run: Comparison, directory: Path, *, enforce_performance: bool) -> None:
     context = report_data(run, enforce_performance=enforce_performance)
-    atomic_text(
-        directory / "comparison.json",
-        json.dumps(context, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-    )
-    matches = context["plans"]["matches"] if context["plans"] else []
-    atomic_text(
-        directory / "report.html",
-        TEMPLATES.get_template("comparison.html.j2").render(
-            report=context,
-            labels=LABELS,
-            matches_a={match["baseline"]: match for match in matches},
-            matches_b={match["candidate"]: match for match in matches},
+    content = json.dumps(context, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    evidence = f"evidence/{digest}.json"
+    plans = context["plans"]
+    matches = plans["matches"] if plans else []
+    html = TEMPLATES.get_template("comparison.html.j2").render(
+        report=context,
+        labels=LABELS,
+        evidence=evidence,
+        digest=digest,
+        reviews=(
+            {side: estimate_review(plans[f"{side}_nodes"]) for side in ("baseline", "candidate")}
+            if plans
+            else {}
         ),
+        matches_a={match["baseline"]: match for match in matches},
+        matches_b={match["candidate"]: match for match in matches},
     )
+    # Published HTML keeps its own evidence even if another writer updates the legacy alias.
+    atomic_text(directory / evidence, content)
+    atomic_text(directory / "comparison.json", content)
+    atomic_text(directory / "report.html", html)
 
 
 def write_demo_index(directory: Path, rows: list[dict]) -> None:

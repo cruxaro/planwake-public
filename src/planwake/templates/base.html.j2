@@ -8,13 +8,14 @@
 <style>{% include "style.css" %}</style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to report</a>
 <header class="masthead">
   <div class="page masthead-inner">
     <span class="wordmark">Planwake</span>
     <span class="product-description">PostgreSQL query regression workbench</span>
   </div>
 </header>
-<main class="page">
+<main class="page" id="main" tabindex="-1">
 {% block content %}{% endblock %}
 </main>
 </body>

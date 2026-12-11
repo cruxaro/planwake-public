@@ -9,7 +9,7 @@
   <ol class="plan">
   {% for node in nodes %}
     {% set match = matches.get(node.id) %}
-    <li id="{{ side }}-{{ node.id }}" class="node{% if not match or match.changes %} changed{% endif %}"
+    <li id="{{ side }}-{{ node.id }}" tabindex="-1" class="node{% if not match or match.changes %} changed{% endif %}"
         style="--depth: {{ node.depth }}">
       <p class="operator">
         <strong>{{ node.operator }}</strong>
@@ -17,13 +17,14 @@
         {% if node.shape.get("Index Name") %}<code>{{ node.shape["Index Name"] }}</code>{% endif %}
       </p>
       <dl class="node-metrics">
-        <div><dt>Estimated rows</dt><dd>{{ node.estimated_rows if node.estimated_rows is not none else "?" }}</dd></div>
-        <div><dt>Actual per loop</dt><dd>{{ node.actual_rows_per_loop if node.actual_rows_per_loop is not none else "?" }}</dd></div>
-        <div><dt>Loops</dt><dd>{{ node.loops if node.loops is not none else "?" }}</dd></div>
+        <div><dt>Estimated rows / loop</dt><dd>{{ node.estimated_rows if node.estimated_rows is not none else "Unavailable" }}</dd></div>
+        <div><dt>Actual rows / loop</dt><dd>{{ "Unexecuted" if node.loops == 0 else (node.actual_rows_per_loop if node.actual_rows_per_loop is not none else "Unavailable") }}</dd></div>
+        <div><dt>Loops</dt><dd>{{ node.loops if node.loops is not none else "Unavailable" }}</dd></div>
       </dl>
       {% if match %}
       <p class="correspondence"><a href="#{{ other }}-{{ match[other] }}">{{ other | capitalize }} node {{ match[other] }}</a>
-        {% if match.changes %}<span>{{ match.changes | join(", ") }} changed</span>{% endif %}</p>
+        <span>Matched by {{ match.basis }}.</span>
+        {% if match.changes %}<span>{{ match.changes | join(", ") }} changed.</span>{% endif %}</p>
       {% else %}
       <p class="correspondence">{{ unmatched[node.id] | capitalize }} node</p>
       {% endif %}
@@ -48,6 +49,10 @@
   <p>{{ report.case.description }}</p>
 </header>
 
+<nav class="section-nav" aria-label="Report sections">
+  {% if report.plans %}<a href="#review-title">Operator review</a><a href="#plans-title">Plan trees</a>{% endif %}
+  <a href="#evidence-title">Run evidence</a>
+</nav>
 <dl class="outcomes" aria-label="Comparison outcome">
   <div><dt>Results</dt><dd{% if report.correctness %} class="{{ 'pass' if report.correctness.status == 'equal' else 'issue' }}"{% endif %}>
     {{ labels[report.correctness.status] if report.correctness else "Unavailable" }}</dd></div>
@@ -126,8 +131,36 @@
 {% endif %}
 
 {% if report.plans %}
+<section class="section" aria-labelledby="review-title">
+  <h2 id="review-title" tabindex="-1">Operator review</h2>
+  <p class="muted">Up to three executed operators per side with the largest absolute row estimate gaps. Actual rows are PostgreSQL’s per-loop average and may be rounded.</p>
+  <div class="split">
+    {% for side in ["baseline", "candidate"] %}
+    {% set root = report.plans[side + "_nodes"][0] %}
+    <section class="panel">
+      <h3>{{ side | capitalize }} estimates</h3>
+      {% if reviews[side] %}
+      <ul class="review-list">
+        {% for node in reviews[side] %}
+        <li>
+          <a href="#{{ side }}-{{ node.id }}">{{ node.operator }} <code>{{ node.id }}</code></a>
+          <p>{{ node.direction }} estimate · {{ node.estimated_rows }} estimated, {{ node.actual_rows_per_loop }} observed per loop · {{ node.loops }} {{ "loop" if node.loops == 1 else "loops" }}</p>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="muted">No measured estimate gaps among executed operators with row counts.</p>{% endif %}
+      <div class="panel-note">
+        <strong>Root temporary blocks</strong>
+        <p>Read {{ root.inclusive_buffers.get("Temp Read Blocks", "unavailable") }} · Written {{ root.inclusive_buffers.get("Temp Written Blocks", "unavailable") }}</p>
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+  <p class="reading-note">Buffer counts include child work. Adding them across a tree can count the same blocks twice. The separate paired query samples measure elapsed time.</p>
+</section>
 <section class="section" aria-labelledby="plans-title">
-  <h2 id="plans-title">Execution plans</h2>
+  <h2 id="plans-title" tabindex="-1">Execution plans</h2>
+  <p class="muted">{{ report.plans.matches | length }} matched operators · {{ report.plans.baseline_unmatched | length }} unpaired on baseline · {{ report.plans.candidate_unmatched | length }} unpaired on candidate.</p>
   <div class="split plans">
     {{ plan("Baseline", "baseline", "candidate", report.plans.baseline_nodes,
        matches_a, report.plans.baseline_unmatched) }}
@@ -138,7 +171,8 @@
 {% endif %}
 
 <section class="section" aria-labelledby="evidence-title">
-  <div class="section-heading"><h2 id="evidence-title">Run evidence</h2><a href="comparison.json">Download JSON</a></div>
+  <div class="section-heading"><h2 id="evidence-title" tabindex="-1">Run evidence</h2><a href="{{ evidence }}" download>Download this run’s JSON</a></div>
+  <p class="evidence-digest">JSON SHA-256 <code>{{ digest }}</code></p>
   <div class="disclosures">
     {% if report.samples %}
     <details>
@@ -172,6 +206,11 @@
         <dt>Case ID</dt><dd><code>{{ report.case.name }}</code></dd>
         <dt>Server</dt><dd>{{ report.provenance.server or "Unavailable" }}</dd>
         <dt>Machine</dt><dd>{{ report.provenance.machine }}</dd>
+        <dt>Seed</dt><dd><code>{{ report.provenance.seed }}</code></dd>
+        <dt>Workload SHA-256</dt><dd><code>{{ report.workload_fingerprint }}</code></dd>
+        {% for setting, value in report.provenance.settings | dictsort %}
+        <dt>{{ setting }}</dt><dd><code>{{ value }}</code></dd>
+        {% endfor %}
         <dt>Baseline fixture</dt><dd><code>{{ report.provenance.fixtures.baseline }}</code></dd>
         <dt>Candidate fixture</dt><dd><code>{{ report.provenance.fixtures.candidate }}</code></dd>
         <dt>Timing regime</dt><dd>{{ report.provenance.measurement_regime }},
