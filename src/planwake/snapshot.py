@@ -29,7 +29,7 @@ Seq Scan|Sample Scan|Index Scan|Index Only Scan|Bitmap Index Scan|Bitmap Heap Sc
 Tid Scan|Tid Range Scan|Subquery Scan|Function Scan|Table Function Scan|Values Scan|
 CTE Scan|Named Tuplestore Scan|WorkTable Scan|Foreign Scan|Custom Scan|Nested Loop|
 Merge Join|Hash Join|Materialize|Memoize|Sort|Incremental Sort|Group|Aggregate|WindowAgg|
-Unique|Gather|Gather Merge|Hash|SetOp|LockRows|Limit
+Unique|Gather|Gather Merge|Hash|SetOp|Limit
 """.strip()
     .replace("\n", "")
     .split("|")
