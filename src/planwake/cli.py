@@ -100,6 +100,9 @@ def demo(args: argparse.Namespace, workload: Workload, options: BenchmarkOptions
 def create_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="planwake", description="Compare PostgreSQL lab runs")
     commands = parser.add_subparsers(dest="command", required=True)
+    from planwake.offline import register
+
+    register(commands)
     check = commands.add_parser("check", help="validate a reviewed workload without PostgreSQL")
     workload_option(check)
     env = commands.add_parser("init-env", help="create private local fixture credentials")
@@ -126,6 +129,10 @@ def create_parser() -> argparse.ArgumentParser:
 
 
 def dispatch(args: argparse.Namespace) -> int:
+    from planwake.offline import COMMANDS, execute
+
+    if args.command in COMMANDS:
+        return execute(args)
     if args.command == "init-env":
         write_env(args.env_file)
         print(f"Created {args.env_file}")

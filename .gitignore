@@ -8,3 +8,4 @@ build/
 .planwake/
 .env
 .env.*
+*.planwake.json.lock

@@ -1,0 +1,38 @@
+name: Planwake offline gate
+description: Check a captured PostgreSQL plan against a pinned approval without a database.
+inputs:
+  snapshot:
+    description: Path to the candidate snapshot in the caller workspace
+    required: true
+  store:
+    description: Path to the approved history in the caller workspace
+    required: true
+  approval:
+    description: Full baseline approval ID supplied by a trusted workflow or protected variable
+    required: true
+  policy:
+    description: observe, new-sequential-scan or shape-change
+    default: new-sequential-scan
+  output:
+    description: Fresh path in the caller workspace for the JSON decision
+    default: planwake-decision.json
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        enable-cache: false
+    - shell: bash
+      env:
+        PW_SNAPSHOT: ${{ inputs.snapshot }}
+        PW_STORE: ${{ inputs.store }}
+        PW_APPROVAL: ${{ inputs.approval }}
+        PW_POLICY: ${{ inputs.policy }}
+        PW_OUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_ACTION_PATH"
+        uv run --isolated --locked --no-dev --python 3.13.18 planwake gate \
+          --snapshot "$GITHUB_WORKSPACE/$PW_SNAPSHOT" --store "$GITHUB_WORKSPACE/$PW_STORE" \
+          --expect "$PW_APPROVAL" --policy "$PW_POLICY" --output "$GITHUB_WORKSPACE/$PW_OUT" \
+          --summary >> "$GITHUB_STEP_SUMMARY"

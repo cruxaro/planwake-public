@@ -1,0 +1,16 @@
+{
+  "baseline": {
+    "server": "18.7",
+    "cohort": "one-key",
+    "schema": "indexed",
+    "statistics": "after-analyze",
+    "settings": "serial-low-work-mem"
+  },
+  "candidate": {
+    "server": "18.7",
+    "cohort": "one-key",
+    "schema": "without-external-index",
+    "statistics": "after-analyze",
+    "settings": "serial-low-work-mem"
+  }
+}

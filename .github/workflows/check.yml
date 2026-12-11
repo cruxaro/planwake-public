@@ -24,6 +24,25 @@ jobs:
       - run: uv run --locked ruff format --check .
       - run: uv run --locked planwake check
       - run: uv run --locked pytest -m 'not postgres'
+      - name: Capture the recorded PostgreSQL index migration
+        run: uv run --locked sh examples/index-removal/capture.sh gate-input
+      - id: reviewed
+        run: echo "id=$(cat gate-input/approval.txt)" >> "$GITHUB_OUTPUT"
+      - name: Exercise the reusable action against a known regression
+        uses: ./
+        id: gate
+        continue-on-error: true
+        with:
+          snapshot: gate-input/candidate.snapshot.json
+          store: gate-input/query.planwake.json
+          approval: ${{ steps.reviewed.outputs.id }}
+          output: gate-input/decision.json
+      - name: Verify the policy decision
+        env:
+          OUTCOME: ${{ steps.gate.outcome }}
+        run: |
+          test "$OUTCOME" = failure
+          jq -e '.exit_code == 1 and (.comparison.new_sequential_scans | length == 1)' gate-input/decision.json
       - run: uv run --locked planwake init-env
       - run: docker compose up -d --wait
       - run: uv run --locked pytest -m postgres
