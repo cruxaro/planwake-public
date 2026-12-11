@@ -1,7 +1,8 @@
 import os
 import re
 import secrets
-from contextlib import contextmanager
+import stat
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from psycopg import IsolationLevel, sql
 from psycopg.rows import dict_row
 
 from planwake.errors import PlanwakeError
-from planwake.workload import Case
+from planwake.workload import VARIANTS, Case
 
 SERVER_VERSION = 180007
 LAB_DB = "planwake_lab"
@@ -67,28 +68,52 @@ def write_env(path: Path) -> None:
         ) from exc
 
 
-def config_from_env(path: Path, *, setup: bool = False) -> LabConfig:
-    values: dict[str, str] = {}
-    if path.exists():
-        try:
-            with path.open(encoding="utf-8") as stream:
-                contents = stream.read(4097)
-        except (OSError, UnicodeError) as exc:
-            raise PlanwakeError("cannot read the fixture environment file") from exc
-        if len(contents) > 4096:
-            raise PlanwakeError("fixture environment file exceeds 4096 characters")
-        for line in contents.splitlines():
-            if not line or line.startswith("#"):
-                continue
-            key, separator, value = line.partition("=")
+def credential_file(path: Path) -> str:
+    if os.name != "posix":
+        if path.exists() or path.is_symlink():
+            raise PlanwakeError("use process environment credentials on this platform")
+        return ""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        descriptor = None
+    except OSError as exc:
+        raise PlanwakeError("cannot safely open the fixture environment file") from exc
+    if descriptor is None:
+        return ""
+    try:
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
             if (
-                not separator
-                or key
-                not in {"PLANWAKE_PORT", "PLANWAKE_READER_PASSWORD", "PLANWAKE_SETUP_PASSWORD"}
-                or key in values
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
             ):
-                raise PlanwakeError("invalid fixture environment file entry")
-            values[key] = value
+                raise PlanwakeError(
+                    "fixture credentials require a private regular file owned by the caller"
+                )
+            payload = stream.read(4097)
+        if len(payload) > 4096:
+            raise PlanwakeError("fixture environment file exceeds 4096 bytes")
+        return payload.decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise PlanwakeError("cannot read the fixture environment file") from exc
+
+
+def config_from_env(path: Path, *, setup: bool = False) -> LabConfig:
+    contents = credential_file(path)
+    values: dict[str, str] = {}
+    for line in contents.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if (
+            not separator
+            or key not in {"PLANWAKE_PORT", "PLANWAKE_READER_PASSWORD", "PLANWAKE_SETUP_PASSWORD"}
+            or key in values
+        ):
+            raise PlanwakeError("invalid fixture environment file entry")
+        values[key] = value
 
     def get(key: str, default: str = "") -> str:
         return os.environ.get(key, values.get(key, default))
@@ -107,6 +132,10 @@ def config_from_env(path: Path, *, setup: bool = False) -> LabConfig:
 def connect_lab(config: LabConfig, database: str, *, admin: bool = False) -> psycopg.Connection:
     if database not in (LAB_DB, FIXTURE_A, FIXTURE_B) or (database == LAB_DB and not admin):
         raise PlanwakeError("database is outside the Planwake lab")
+    return _connect(config, database, admin=admin)
+
+
+def _connect(config: LabConfig, database: str, *, admin: bool) -> psycopg.Connection:
     if admin and not config.setup_password:
         raise PlanwakeError("fixture setup credentials were not loaded")
     role = SETUP_ROLE if admin else READER_ROLE
@@ -123,6 +152,7 @@ def connect_lab(config: LabConfig, database: str, *, admin: bool = False) -> psy
             sslmode="disable",
             gssencmode="disable",
             prepare_threshold=None,
+            options="-c search_path=pg_catalog",
             application_name="planwake",
         )
     except psycopg.Error as exc:
@@ -152,92 +182,202 @@ def expected_metadata(seed: int, variant: str) -> tuple:
     return (FIXTURE_MARKER, seed, variant, LOAN_COUNT, fixture_identity(seed, variant))
 
 
-def provision_role(control: psycopg.Connection, password: str) -> None:
+def reader_exists(control: psycopg.Connection) -> bool:
     existing = control.execute(
         "SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin "
         "FROM pg_roles WHERE rolname = %s",
         (READER_ROLE,),
     ).fetchone()
-    if existing is None:
-        control.execute(
-            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
-                sql.Identifier(READER_ROLE),
-                sql.Literal(password),
-            )
+    if existing is not None:
+        if existing != (False, False, False, False, False, True):
+            raise PlanwakeError("the existing fixture reader has unexpected permissions")
+        if control.execute(
+            "SELECT 1 FROM pg_auth_members WHERE member = %s::regrole",
+            (READER_ROLE,),
+        ).fetchone():
+            raise PlanwakeError("the fixture reader has unexpected role memberships")
+    return existing is not None
+
+
+def provision_role(control: psycopg.Connection, password: str, *, existing: bool) -> None:
+    verifier = control.pgconn.encrypt_password(
+        password.encode("ascii"), READER_ROLE.encode("ascii"), b"scram-sha-256"
+    ).decode("ascii")
+    command = "CREATE ROLE {} LOGIN PASSWORD {}" if not existing else "ALTER ROLE {} PASSWORD {}"
+    control.execute(sql.SQL(command).format(sql.Identifier(READER_ROLE), sql.Literal(verifier)))
+
+
+def owned_table(connection: psycopg.Connection, schema: str, name: str) -> bool:
+    return connection.execute(
+        """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_namespace n JOIN pg_class c ON c.relnamespace=n.oid
+          WHERE n.nspname=%s AND c.relname=%s AND c.relkind='r'
+            AND n.nspowner=%s::regrole AND c.relowner=n.nspowner
+            AND NOT c.relispartition AND NOT c.relrowsecurity)
+        """,
+        (schema, name, SETUP_ROLE),
+    ).fetchone()[0]
+
+
+def inspect_fixture(connection: psycopg.Connection) -> tuple:
+    if not owned_table(connection, "planwake_meta", "fixture"):
+        raise PlanwakeError("refusing an unmarked or unowned existing fixture database")
+    current = metadata(connection)
+    if current is None:
+        raise PlanwakeError("fixture metadata is missing")
+    _, seed, variant, _, _ = current
+    if (
+        type(seed) is not int
+        or not 0 <= seed <= 1_000_000
+        or variant not in VARIANTS
+        or current != expected_metadata(seed, variant)
+    ):
+        raise PlanwakeError("existing fixture identity is inconsistent")
+    relations = connection.execute(
+        """
+        SELECT n.nspname,c.relname,c.relkind::text,
+               c.relowner=%s::regrole AND n.nspowner=c.relowner AND NOT c.relispartition
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname IN ('campus','planwake_meta')
+        """,
+        (SETUP_ROLE,),
+    ).fetchall()
+    expected = {("planwake_meta", "fixture", "r", True)}
+    for table in ("equipment", "loans", "return_events"):
+        expected.add(("campus", table, "r", True))
+        expected.add(("campus", table + "_pkey", "i", True))
+    expected.add(("campus", "return_events_loan_id", "i", True))
+    if variant != "unindexed":
+        expected.add(("campus", "loans_account_id", "i", True))
+    if set(relations) != expected:
+        raise PlanwakeError(
+            "fixture relations, index variant or ownership differ from the seeded inventory"
         )
-        return
-    if existing != (False, False, False, False, False, True):
-        raise PlanwakeError("the existing fixture reader has unexpected permissions")
-    if control.execute(
-        "SELECT 1 FROM pg_auth_members WHERE member = %s::regrole",
-        (READER_ROLE,),
-    ).fetchone():
-        raise PlanwakeError("the fixture reader has unexpected role memberships")
-    control.execute(
-        sql.SQL("ALTER ROLE {} PASSWORD {}").format(
-            sql.Identifier(READER_ROLE),
-            sql.Literal(password),
+    if connection.execute(
+        """
+        WITH managed AS (
+          SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+          WHERE n.nspname IN ('campus','planwake_meta') AND c.relkind='r'
         )
-    )
+        SELECT EXISTS(SELECT 1 FROM pg_trigger
+                      WHERE tgrelid IN (SELECT oid FROM managed) AND NOT tgisinternal)
+          OR EXISTS(SELECT 1 FROM pg_rewrite WHERE ev_class IN (SELECT oid FROM managed))
+          OR EXISTS(SELECT 1 FROM pg_policy WHERE polrelid IN (SELECT oid FROM managed))
+          OR EXISTS(SELECT 1 FROM pg_inherits WHERE inhparent IN (SELECT oid FROM managed)
+                     OR inhrelid IN (SELECT oid FROM managed))
+        """
+    ).fetchone()[0]:
+        raise PlanwakeError("fixture tables contain unexpected attached objects")
+    return current
 
 
 def setup_case(config: LabConfig, seed: int, case: Case, *, reset: bool = False) -> None:
-    with connect_lab(config, LAB_DB, admin=True) as control:
+    targets = {FIXTURE_A: case.baseline_variant, FIXTURE_B: case.candidate_variant}
+    if (
+        type(seed) is not int
+        or not 0 <= seed <= 1_000_000
+        or any(v not in VARIANTS for v in targets.values())
+    ):
+        raise PlanwakeError("invalid fixture seed or variant")
+    with connect_lab(config, LAB_DB, admin=True) as control, ExitStack() as stack:
         control.autocommit = True
         control.execute("SET statement_timeout = '30000ms'")
+        control.execute("SELECT pg_advisory_lock(%s)", (SETUP_LOCK,))
+        identity = control.execute(
+            "SELECT current_user,session_user,pg_get_userbyid(datdba) FROM pg_database "
+            "WHERE datname=current_database()"
+        ).fetchone()
+        if identity != (SETUP_ROLE, SETUP_ROLE, SETUP_ROLE):
+            raise PlanwakeError("disposable lab database must be owned by the setup role")
+        if not owned_table(control, "planwake_control", "lab"):
+            raise PlanwakeError("fixture setup requires the owned disposable lab marker")
         marker = control.execute("SELECT identity FROM planwake_control.lab").fetchall()
         if marker != [(LAB_MARKER,)]:
             raise PlanwakeError("fixture setup requires the disposable Planwake lab")
-        control.execute("SELECT pg_advisory_lock(%s)", (SETUP_LOCK,))
-        provision_role(control, config.reader_password)
-        for name, variant in (
-            (FIXTURE_A, case.baseline_variant),
-            (FIXTURE_B, case.candidate_variant),
-        ):
-            if not control.execute(
-                "SELECT 1 FROM pg_database WHERE datname = %s",
-                (name,),
-            ).fetchone():
-                control.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-            seed_fixture(config, name, seed, variant, reset=reset)
+        targets_by_name = dict(
+            control.execute(
+                "SELECT datname,pg_get_userbyid(datdba) FROM pg_database WHERE datname=ANY(%s)",
+                (list(targets),),
+            ).fetchall()
+        )
+        if any(owner != SETUP_ROLE for owner in targets_by_name.values()):
+            raise PlanwakeError("existing fixture database has an unexpected owner")
+
+        def locked_connection(database: str) -> psycopg.Connection:
+            connection = stack.enter_context(_connect(config, database, admin=True))
+            connection.execute("SET LOCAL statement_timeout = '30000ms'")
+            connection.execute("SET LOCAL lock_timeout = '5000ms'")
+            connection.execute("SELECT pg_advisory_xact_lock(%s)", (FIXTURE_LOCK,))
+            return connection
+
+        reader_present = reader_exists(control)
+        rebuild = {}
+        for name, variant in targets.items():
+            if name in targets_by_name:
+                connection = locked_connection(name)
+                current = inspect_fixture(connection)
+                if reset or current != expected_metadata(seed, variant):
+                    rebuild[name] = connection
+
+        # Stage restricted drops in still-open transactions. If either target
+        # has an external dependent, both transactions roll back before role DDL.
+        for connection in rebuild.values():
+            try:
+                connection.execute(
+                    "DROP TABLE campus.return_events,campus.loans,campus.equipment,"
+                    "planwake_meta.fixture RESTRICT;"
+                    "DROP SCHEMA campus,planwake_meta RESTRICT"
+                )
+            except psycopg.errors.DependentObjectsStillExist as exc:
+                raise PlanwakeError(
+                    "fixture rebuild would remove unrelated dependent objects"
+                ) from exc
+
+        staged = {}
+        for name, variant in targets.items():
+            if name not in targets_by_name:
+                # CREATE DATABASE cannot be rolled back. Publish only after seeding succeeds.
+                temporary = "planwake_stage_" + secrets.token_hex(16)
+                control.execute(
+                    sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(
+                        sql.Identifier(temporary)
+                    )
+                )
+                staged[name] = temporary
+                rebuild[name] = locked_connection(temporary)
+                rebuild[name].execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+            if name in rebuild:
+                initialize_fixture(rebuild[name], seed, variant)
+        provision_role(control, config.reader_password, existing=reader_present)
+        for connection in rebuild.values():
+            connection.execute(
+                "GRANT USAGE ON SCHEMA campus, planwake_meta TO planwake_reader;"
+                "GRANT SELECT ON ALL TABLES IN SCHEMA campus, planwake_meta TO planwake_reader"
+            )
+        # Close fixture connections before renaming either database. PostgreSQL
+        # publishes all new names in one control transaction.
+        stack.close()
+        with control.transaction():
+            for name, temporary in staged.items():
+                control.execute(
+                    sql.SQL("ALTER DATABASE {} RENAME TO {}").format(
+                        sql.Identifier(temporary), sql.Identifier(name)
+                    )
+                )
 
 
-def seed_fixture(config: LabConfig, database: str, seed: int, variant: str, *, reset: bool) -> None:
-    target = expected_metadata(seed, variant)
-    with connect_lab(config, database, admin=True) as connection:
-        connection.execute("SET LOCAL statement_timeout = '30000ms'")
-        connection.execute("SET LOCAL lock_timeout = '5000ms'")
-        connection.execute("SELECT pg_advisory_xact_lock(%s)", (FIXTURE_LOCK,))
-        current = metadata(connection)
-        if current == target and not reset:
-            return
-        if (
-            current is None
-            and connection.execute(
-                "SELECT 1 FROM pg_namespace "
-                "WHERE left(nspname, 3) <> 'pg_' "
-                "AND nspname NOT IN ('public', 'information_schema')"
-            ).fetchone()
-        ):
-            raise PlanwakeError("the unmarked database contains a non-default schema")
-        if current is not None:
-            connection.execute("DROP SCHEMA campus CASCADE")
-            connection.execute("DROP SCHEMA planwake_meta CASCADE")
-        connection.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
-        seed_tables(connection, seed, variant)
-        connection.execute(
-            "CREATE SCHEMA planwake_meta;"
-            "CREATE TABLE planwake_meta.fixture (marker text, seed integer, variant text,"
-            " loan_count integer, identity text)"
-        )
-        connection.execute(
-            "INSERT INTO planwake_meta.fixture VALUES (%s, %s, %s, %s, %s)",
-            target,
-        )
-        connection.execute(
-            "GRANT USAGE ON SCHEMA campus, planwake_meta TO planwake_reader;"
-            "GRANT SELECT ON ALL TABLES IN SCHEMA campus, planwake_meta TO planwake_reader"
-        )
+def initialize_fixture(connection: psycopg.Connection, seed: int, variant: str) -> None:
+    seed_tables(connection, seed, variant)
+    connection.execute(
+        "CREATE SCHEMA planwake_meta;"
+        "CREATE TABLE planwake_meta.fixture (marker text, seed integer, variant text,"
+        " loan_count integer, identity text)"
+    )
+    connection.execute(
+        "INSERT INTO planwake_meta.fixture VALUES (%s, %s, %s, %s, %s)",
+        expected_metadata(seed, variant),
+    )
 
 
 def seed_tables(connection: psycopg.Connection, seed: int, variant: str) -> None:
@@ -314,7 +454,12 @@ def query_session(
         """).fetchone()
         if credentials != (database, READER_ROLE, "on", False, False, False, False, False, False):
             raise PlanwakeError("unexpected fixture database, query role or access")
-        if metadata(connection) != expected_metadata(seed, variant):
+        if not connection.execute(
+            "SELECT datdba=%s::regrole FROM pg_database WHERE datname=current_database()",
+            (SETUP_ROLE,),
+        ).fetchone()[0]:
+            raise PlanwakeError("fixture database has an unexpected owner")
+        if inspect_fixture(connection) != expected_metadata(seed, variant):
             raise PlanwakeError(f"{database} has the wrong seed or variant. Run planwake setup")
         yield connection
 
