@@ -11,7 +11,7 @@ from planwake.cli import main
 from planwake.experiment import Comparison
 from planwake.lab import LabConfig, setup_case
 from planwake.plans import align, normalize_plan
-from planwake.report import write_report
+from planwake.report import atomic_text, write_report
 from planwake.results import ResultCheck
 from planwake.workload import Workload
 
@@ -54,6 +54,28 @@ def test_lab_evidence_survives_replaced_and_concurrent_reports(campus, tmp_path)
     current = evidence_for((tmp_path / "report.html").read_text(), tmp_path)
     assert current["provenance"]["machine"] in {"second", "third", "fourth"}
     assert json.loads((tmp_path / "comparison.json").read_text())["version"] == 1
+
+
+def test_interrupted_publish_keeps_previous_html_and_evidence(campus, tmp_path, monkeypatch):
+    run = Comparison(campus, campus.case("target-loans"), BenchmarkOptions(), "before")
+    write_report(run, tmp_path, enforce_performance=False)
+
+    def interrupt(path, content):
+        if path.name == "report.html":
+            raise OSError("interrupted publication")
+        atomic_text(path, content)
+
+    monkeypatch.setattr("planwake.report.atomic_text", interrupt)
+    run.machine = "after"
+    with pytest.raises(OSError, match="interrupted"):
+        write_report(run, tmp_path, enforce_performance=False)
+    assert (
+        json.loads((tmp_path / "comparison.json").read_text())["provenance"]["machine"] == "after"
+    )
+    assert (
+        evidence_for((tmp_path / "report.html").read_text(), tmp_path)["provenance"]["machine"]
+        == "before"
+    )
 
 
 def test_estimate_review_distinguishes_rounded_zero_and_unused_nodes(campus, tmp_path):
