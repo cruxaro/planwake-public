@@ -9,8 +9,8 @@ report with JSON evidence.
 
 ## See the demo
 
-Extract the archive and open `index.html` in a browser. The reports and raw JSON
-are included. [Download the demo archive](https://github.com/orivstelq/planwake-public/releases/download/v0.1.0/planwake-v0.1.0-demo.zip)
+Generate the reports with the local setup below, then open the demo index in a
+browser. The three reports include their raw JSON evidence.
 
 | Case | What you'll see |
 | --- | --- |
@@ -20,7 +20,8 @@ are included. [Download the demo archive](https://github.com/orivstelq/planwake-
 
 ## Run the demo locally
 
-From the repository root, with Docker running and uv installed:
+For a container-free setup, follow the [native PostgreSQL walkthrough](docs/native-demo.md).
+For the Compose setup, run these commands from the repository root.
 
 ```sh
 uv sync --locked
