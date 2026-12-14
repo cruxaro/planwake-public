@@ -20,6 +20,14 @@ browser. The three reports include their raw JSON evidence.
 
 ## Run the demo locally
 
+Clone the repository first.
+
+```sh
+git clone https://github.com/cruxaro/planwake-public.git
+cd planwake-public
+```
+
+
 For a container-free setup, follow the [native PostgreSQL walkthrough](docs/native-demo.md).
 For the Compose setup, run these commands from the repository root.
 
